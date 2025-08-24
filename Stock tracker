@@ -1,0 +1,178 @@
+import streamlit as st
+import sqlite3
+from datetime import datetime
+import pandas as pd
+
+DB_NAME = "portfolio.db"
+
+# ------------------------
+# Database Setup & Helpers
+# ------------------------
+def get_conn():
+    return sqlite3.connect(DB_NAME, check_same_thread=False)
+
+def init_db():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS portfolio (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            company TEXT,
+            shares REAL,
+            buy_price REAL,
+            current_price REAL,
+            conviction TEXT,
+            thesis TEXT,
+            purchase_date TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+def fetch_portfolio():
+    conn = get_conn()
+    df = pd.read_sql_query("SELECT * FROM portfolio", conn)
+    conn.close()
+    return df
+
+def add_stock(data):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute('''
+        INSERT INTO portfolio (ticker, company, shares, buy_price, current_price, conviction, thesis, purchase_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        data['Ticker'], data['Company'], data['Shares'],
+        data['Buy Price'], data['Current Price'],
+        data['Conviction'], data['Thesis'], data['Date']
+    ))
+    conn.commit()
+    conn.close()
+
+def update_stock(record_id, updates):
+    conn = get_conn()
+    cur = conn.cursor()
+    fields = ', '.join(f"{k} = ?" for k in updates)
+    params = list(updates.values())
+    params.append(record_id)
+    cur.execute(f'UPDATE portfolio SET {fields} WHERE id = ?', params)
+    conn.commit()
+    conn.close()
+
+def delete_stock(record_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute('DELETE FROM portfolio WHERE id = ?', (record_id,))
+    conn.commit()
+    conn.close()
+
+# ------------------------
+# Streamlit UI
+# ------------------------
+def app_add():
+    st.header("Add New Stock")
+    with st.form("add_form"):
+        ticker = st.text_input("Ticker (Symbol)").upper()
+        company = st.text_input("Company Name")
+        shares = st.number_input("Number of Shares", min_value=0.0, step=1.0)
+        buy_price = st.number_input("Average Buy Price", min_value=0.0)
+        current_price = st.number_input("Current Price", min_value=0.0)
+        conviction = st.selectbox("Conviction Level", ["High", "Medium", "Low"])
+        thesis = st.text_area("Investment Thesis")
+        date = st.date_input("Purchase Date", value=datetime.today())
+        submitted = st.form_submit_button("Add Stock")
+        if submitted:
+            add_stock({
+                "Ticker": ticker,
+                "Company": company,
+                "Shares": shares,
+                "Buy Price": buy_price,
+                "Current Price": current_price,
+                "Conviction": conviction,
+                "Thesis": thesis,
+                "Date": date.strftime("%Y-%m-%d")
+            })
+            st.success(f"{shares} shares of {ticker} added.")
+
+def app_view():
+    st.header("View Portfolio")
+    df = fetch_portfolio()
+    if df.empty:
+        st.info("Portfolio is empty.")
+        return
+
+    df['Unrealized P/L'] = (df['current_price'] - df['buy_price']) * df['shares']
+    df['purchase_date'] = pd.to_datetime(df['purchase_date'])
+    st.dataframe(df.set_index('id'))
+
+    st.markdown("### Edit/Delete Stocks")
+    chosen = st.selectbox("Select Stock ID", df['id'].tolist())
+    stock_row = df[df['id'] == chosen].iloc[0]
+    tab1, tab2 = st.tabs(["Update", "Delete"])
+
+    with tab1:
+        with st.form("edit_form"):
+            ticker = st.text_input("Ticker", value=stock_row['ticker'])
+            company = st.text_input("Company Name", value=stock_row['company'])
+            shares = st.number_input("Number of Shares", value=stock_row['shares'], step=1.0)
+            buy_price = st.number_input("Average Buy Price", value=stock_row['buy_price'])
+            current_price = st.number_input("Current Price", value=stock_row['current_price'])
+            conviction = st.selectbox("Conviction Level", ["High", "Medium", "Low"], index=["High","Medium","Low"].index(stock_row['conviction']))
+            thesis = st.text_area("Investment Thesis", value=stock_row['thesis'])
+            date = st.date_input("Purchase Date", value=stock_row['purchase_date'])
+            submitted = st.form_submit_button("Update Stock")
+            if submitted:
+                update_stock(chosen, {
+                    "ticker": ticker, "company": company, "shares": shares, 
+                    "buy_price": buy_price, "current_price": current_price,
+                    "conviction": conviction, "thesis": thesis, "purchase_date": date.strftime("%Y-%m-%d")
+                })
+                st.success("Stock updated! Refresh to see changes.")
+
+    with tab2:
+        if st.button("Delete This Stock"):
+            delete_stock(chosen)
+            st.warning(f"Stock with ID {chosen} deleted! Refresh to see changes.")
+
+def app_summary():
+    st.header("Portfolio Summary")
+    df = fetch_portfolio()
+    if df.empty:
+        st.info("Portfolio is empty.")
+        return
+
+    df['Invested'] = df['buy_price'] * df['shares']
+    df['Current Value'] = df['current_price'] * df['shares']
+    df['Unrealized P/L'] = df['Current Value'] - df['Invested']
+
+    total_invested = df['Invested'].sum()
+    total_value = df['Current Value'].sum()
+    total_pl = df['Unrealized P/L'].sum()
+
+    st.metric("Total Invested", f"{total_invested:.2f}")
+    st.metric("Current Value", f"{total_value:.2f}")
+    st.metric("Unrealized P/L", f"{total_pl:.2f}")
+
+    st.subheader("Conviction Breakdown")
+    gb = df.groupby('conviction')['Current Value'].sum()
+    st.bar_chart(gb)
+
+    st.subheader("Stocks Table")
+    st.dataframe(df[['ticker', 'company', 'shares', 'buy_price', 'current_price', 'conviction', 'Unrealized P/L', 'purchase_date']])
+
+# ------------------------
+# Main Streamlit Navigation
+# ------------------------
+
+st.set_page_config(page_title="Stock Portfolio Tracker", layout="centered")
+init_db()
+
+tabs = st.tabs(["Add Stock", "View/Edit/Delete", "Summary"])
+
+with tabs[0]:
+    app_add()
+with tabs[1]:
+    app_view()
+with tabs[2]:
+    app_summary()
